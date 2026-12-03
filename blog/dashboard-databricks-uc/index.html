@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en" data-l="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>A governed dashboard on Databricks with Unity Catalog and D3 · Ednei Mendes</title>
+  <meta name="description" content="Step by step: a dashboard app on Databricks with Unity Catalog governance (row filters, column masks, object grants), D3 charts, and a cost comparison with Power BI Premium." />
+  <link rel="stylesheet" href="/blog/blog.css" />
+</head>
+<body>
+  <header class="bar">
+    <a class="logo" href="https://edneimendes.com.br/">EM<span>.</span></a>
+    <nav><a href="https://edneimendes.com.br/">Portfolio</a><a href="/blog/">Blog</a></nav>
+    <div class="lang" role="group" aria-label="Language">
+      <button data-lang="en">EN</button><button data-lang="pt">PT</button><button data-lang="es">ES</button>
+    </div>
+  </header>
+
+  <main class="col">
+    <p class="meta"><a href="/blog/">Blog</a> · Databricks · Unity Catalog · D3 · Power BI</p>
+    <h1><span class="pt">Um dashboard governado no Databricks: app, Unity Catalog, RLS, CLS e o custo contra o Power BI</span><span class="en">A governed dashboard on Databricks: app, Unity Catalog, RLS, CLS and the cost against Power BI</span></h1>
+    <p class="lede pt">Dashboard bonito mostra o número. Dashboard governado garante que cada pessoa só veja o número que pode ver, mesmo que alguém abra a consulta em outra ferramenta. Aqui está o caminho completo, com <a href="https://github.com/d3/d3" target="_blank" rel="noopener">D3</a> nos gráficos, e uma conta de custo que você pode refazer com os seus preços.</p>
+    <p class="lede en">A pretty dashboard shows the number. A governed dashboard makes sure each person sees only the number they may see, even if someone opens the query in another tool. Here is the whole path, with <a href="https://github.com/d3/d3" target="_blank" rel="noopener">D3</a> for the charts and a cost calculation you can redo with your own prices.</p>
+
+    <div class="note">
+      <p class="pt"><b>Sobre as siglas.</b> RLS é segurança por linha (<i>row-level security</i>). Entendi "RCS" como CLS, segurança por coluna (<i>column-level security</i>), e "ROS" como OLS, segurança por objeto (<i>object-level security</i>).</p>
+      <p class="en"><b>About the acronyms.</b> RLS is row-level security. I read "RCS" as CLS, column-level security, and "ROS" as OLS, object-level security.</p>
+    </div>
+
+    <h2><span class="pt">A ideia: governar na fonte, não no gráfico</span><span class="en">The idea: govern at the source, not in the chart</span></h2>
+    <p class="pt">No Power BI, a segurança vive no modelo semântico (funções de RLS em DAX, OLS por tabela e coluna). No Databricks ela vive no <b>Unity Catalog</b>, ao lado do dado. Qualquer consumidor, seja um app, um notebook, um Genie ou o próprio Power BI conectado ao SQL warehouse, recebe a mesma resposta filtrada. Você escreve a regra uma vez.</p>
+    <p class="en">In Power BI, security lives in the semantic model (DAX RLS roles, OLS per table and column). In Databricks it lives in <b>Unity Catalog</b>, next to the data. Any consumer, whether an app, a notebook, Genie or Power BI itself connected to the SQL warehouse, gets the same filtered answer. You write the rule once.</p>
+    <svg class="arch" viewBox="0 0 900 190" role="img" aria-label="Tables, Unity Catalog policies, SQL warehouse, App, user">
+      <g><rect x="6" y="40" width="150" height="110" rx="14"/><text x="22" y="72">Delta tables</text><text class="s" x="22" y="94">gold · metric views</text><text class="s" x="22" y="112">gov.saude.*</text></g>
+      <g class="hi"><rect x="205" y="40" width="190" height="110" rx="14"/><text x="221" y="72">Unity Catalog</text><text class="s" x="221" y="94">GRANT · row filter</text><text class="s" x="221" y="112">column mask · audit</text></g>
+      <g><rect x="445" y="40" width="150" height="110" rx="14"/><text x="461" y="72">SQL warehouse</text><text class="s" x="461" y="94">serverless</text><text class="s" x="461" y="112">runs as the user</text></g>
+      <g class="hi"><rect x="645" y="40" width="130" height="110" rx="14"/><text x="661" y="72">App</text><text class="s" x="661" y="94">AppKit + React</text><text class="s" x="661" y="112">D3 charts</text></g>
+      <g><rect x="815" y="40" width="80" height="110" rx="14"/><text x="830" y="100">User</text></g>
+      <path d="M156 95 H205"/><path d="M395 95 H445"/><path d="M595 95 H645"/><path d="M775 95 H815"/>
+    </svg>
+
+    <div class="widget">
+      <h3><span class="pt">Widget 1: mesma tabela, quatro pessoas</span><span class="en">Widget 1: one table, four people</span></h3>
+      <p class="hint pt">Dados reais de dengue dos 645 municípios de São Paulo, agrupados por DRS. As duas funções do passo 3 e do passo 4 abaixo rodam aqui no navegador, no lugar do Unity Catalog.</p>
+      <p class="hint en">Real dengue data for the 645 São Paulo municipalities, grouped by DRS. The two functions from steps 3 and 4 below run here in the browser, standing in for Unity Catalog.</p>
+      <div id="gov"><span class="wload">…</span></div>
+    </div>
+
+    <h2><span class="pt">Passo a passo</span><span class="en">Step by step</span></h2>
+
+    <h3 class="step"><i>1</i><span class="pt">Organize o catálogo e dê só o necessário</span><span class="en">Lay out the catalog and grant only what is needed</span></h3>
+    <p class="pt">Um catálogo por domínio, um schema por camada. Quem consome recebe permissão em <b>grupos</b>, nunca em pessoas. Este passo é a segurança de objeto (OLS): quem não tem <code>SELECT</code> não enxerga nem a existência da tabela.</p>
+    <p class="en">One catalog per domain, one schema per layer. Consumers get permissions through <b>groups</b>, never people. This step is object-level security (OLS): without <code>SELECT</code> you cannot even see the table exists.</p>
+    <pre><code>CREATE CATALOG IF NOT EXISTS gov;
+CREATE SCHEMA  IF NOT EXISTS gov.saude;       -- gold: o que o app lê
+CREATE SCHEMA  IF NOT EXISTS gov.seguranca;   -- funções e tabela de acesso
+
+GRANT USE CATALOG ON CATALOG gov              TO `analistas_drs`, `saude_estado`;
+GRANT USE SCHEMA  ON SCHEMA  gov.saude        TO `analistas_drs`, `saude_estado`;
+GRANT SELECT      ON TABLE   gov.saude.casos_dengue_municipio
+                                              TO `analistas_drs`, `saude_estado`;
+-- gov.seguranca NÃO recebe grant para analistas: eles não leem a tabela de acesso.</code></pre>
+
+    <h3 class="step"><i>2</i><span class="pt">Crie a tabela de acesso (quem vê qual DRS)</span><span class="en">Create the access table (who sees which DRS)</span></h3>
+    <p class="pt">A regra de linha precisa de uma fonte de verdade. Uma tabela pequena, versionada e auditável, em vez de lógica espalhada em cada consulta.</p>
+    <p class="en">A row rule needs a source of truth. A small, versioned, auditable table instead of logic scattered across queries.</p>
+    <pre><code>CREATE TABLE gov.seguranca.acesso_drs (grupo STRING, drs_id INT);
+INSERT INTO gov.seguranca.acesso_drs VALUES ('analistas_drs', 7), ('analistas_drs', 1);
+-- na prática o mapeamento é por grupo específico (ex.: 'drs_campinas'), um grupo por DRS</code></pre>
+
+    <h3 class="step"><i>3</i><span class="pt">RLS: o filtro de linha</span><span class="en">RLS: the row filter</span></h3>
+    <p class="pt">Uma função SQL devolve <code>TRUE</code> para as linhas que a pessoa pode ver. O Unity Catalog a aplica em toda leitura da tabela, depois da identidade ser resolvida. Aqui está o mesmo código que o Widget 1 imita:</p>
+    <p class="en">A SQL function returns <code>TRUE</code> for the rows the person may see. Unity Catalog applies it on every read of the table, after resolving identity. This is the logic Widget 1 mimics:</p>
+    <pre><code>CREATE OR REPLACE FUNCTION gov.seguranca.filtro_drs(p_drs INT)
+RETURN is_account_group_member('saude_estado')
+    OR EXISTS (SELECT 1 FROM gov.seguranca.acesso_drs a
+               WHERE is_account_group_member(a.grupo) AND a.drs_id = p_drs);
+
+ALTER TABLE gov.saude.casos_dengue_municipio
+  SET ROW FILTER gov.seguranca.filtro_drs ON (drs_id);</code></pre>
+
+    <h3 class="step"><i>4</i><span class="pt">CLS: a máscara de coluna</span><span class="en">CLS: the column mask</span></h3>
+    <p class="pt">A máscara troca o valor de uma coluna por outro, conforme quem consulta. Um uso clássico em saúde é a supressão de células pequenas: contagens abaixo de 5 podem reidentificar alguém, então viram <code>NULL</code> para quem não é do grupo estadual. Para CPF ou CNS use <code>sha2</code> ou os últimos dígitos.</p>
+    <p class="en">A mask swaps a column value for another one depending on who queries. A classic health use is small-cell suppression: counts below 5 can re-identify someone, so they become <code>NULL</code> for anyone outside the state group. For CPF or national IDs use <code>sha2</code> or the last digits.</p>
+    <pre><code>CREATE OR REPLACE FUNCTION gov.seguranca.mascara_casos(casos INT)
+RETURNS INT
+RETURN CASE WHEN is_account_group_member('saude_estado') OR casos &gt;= 5 THEN casos END;
+
+ALTER TABLE gov.saude.casos_dengue_municipio
+  ALTER COLUMN casos SET MASK gov.seguranca.mascara_casos;</code></pre>
+    <div class="note">
+      <p class="pt"><b>Armadilha real.</b> Filtros e máscaras são aplicados pelo mecanismo serverless. Em cluster de acesso <i>dedicado</i> a leitura pode falhar, e uma máscara "órfã" (função apagada, coluna ainda marcada) quebra a leitura da tabela inteira. Teste com um SQL warehouse e confira com <code>DESCRIBE EXTENDED</code> se não sobrou máscara solta.</p>
+      <p class="en"><b>A real trap.</b> Filters and masks are enforced by the serverless engine. On a <i>dedicated</i> access-mode cluster reads can fail, and an orphaned mask (function dropped, column still tagged) breaks reads of the whole table. Test on a SQL warehouse and check with <code>DESCRIBE EXTENDED</code> that no loose mask is left.</p>
+    </div>
+
+    <h3 class="step"><i>5</i><span class="pt">Exponha uma view ou metric view, não a tabela crua</span><span class="en">Expose a view or metric view, not the raw table</span></h3>
+    <p class="pt">O app lê só a camada gold. Uma <i>metric view</i> guarda a definição da métrica (incidência = casos ÷ população × 100 mil) em um lugar só, para o app, o Genie e o Power BI não divergirem. Os filtros e as máscaras da tabela de base continuam valendo para quem consulta a view.</p>
+    <p class="en">The app reads the gold layer only. A <i>metric view</i> keeps the metric definition (incidence = cases ÷ population × 100k) in one place, so the app, Genie and Power BI do not drift apart. The filters and masks on the base table still apply to whoever queries the view.</p>
+
+    <h3 class="step"><i>6</i><span class="pt">Crie o app e faça a consulta rodar como a pessoa</span><span class="en">Create the app and make the query run as the person</span></h3>
+    <p class="pt">Este é o passo que mais gente erra. Por padrão o app consulta como o <i>service principal</i> dele. Aí o filtro enxerga o service principal, não o usuário, e todo mundo vê o mesmo recorte. Para o RLS valer, o app precisa consultar <b>em nome do usuário</b> (<i>on-behalf-of</i>, OBO), usando o token que a plataforma encaminha no cabeçalho <code>x-forwarded-access-token</code>.</p>
+    <p class="en">This is the step most people get wrong. By default the app queries as its own <i>service principal</i>. The filter then sees the service principal, not the user, and everyone gets the same slice. For RLS to work the app must query <b>on behalf of the user</b> (OBO), using the token the platform forwards in the <code>x-forwarded-access-token</code> header.</p>
+    <pre><code>databricks apps manifest --profile &lt;PROFILE&gt;      # confira plugins e recursos
+databricks apps init --name painel-dengue --features analytics \
+  --set analytics.sql-warehouse.id=&lt;WAREHOUSE_ID&gt; --profile &lt;PROFILE&gt;
+
+# config/queries/casos_por_drs.sql
+SELECT drs_id, SUM(casos) AS casos FROM gov.saude.casos_dengue_municipio GROUP BY drs_id
+
+npm run typegen        # tipos a partir das consultas
+databricks apps validate --profile &lt;PROFILE&gt;</code></pre>
+    <p class="pt">A forma de ligar o OBO (escopo <code>sql</code> do usuário no app, e a opção de identidade de execução no <code>databricks apps init</code>) depende da versão do CLI e do AppKit; consulte a saída de <code>databricks apps manifest</code> e a documentação, e <b>prove</b> o efeito: entre com dois usuários de DRS diferentes e compare os resultados antes de publicar.</p>
+    <p class="en">How OBO is switched on (the user's <code>sql</code> scope on the app, and the execution-identity option of <code>databricks apps init</code>) depends on your CLI and AppKit versions; read the output of <code>databricks apps manifest</code> and the docs, and <b>prove</b> the effect: sign in with two users from different DRS and compare the results before you ship.</p>
+
+    <h3 class="step"><i>7</i><span class="pt">Desenhe com D3 dentro do React</span><span class="en">Draw with D3 inside React</span></h3>
+    <p class="pt">O AppKit entrega gráficos prontos (barras, linhas, pizza), mas para um gráfico próprio o <a href="https://github.com/d3/d3" target="_blank" rel="noopener">D3</a> encaixa bem: o React cuida do ciclo de vida, o D3 desenha no <code>&lt;svg&gt;</code>. Os dados chegam já filtrados pelo Unity Catalog. A <a href="https://edneimendes.com.br/graph-gallery/">galeria de gráficos</a> deste site tem 27 tipos em D3 prontos para colar.</p>
+    <p class="en">AppKit ships ready-made charts (bar, line, pie), but for a custom chart <a href="https://github.com/d3/d3" target="_blank" rel="noopener">D3</a> fits well: React owns the lifecycle, D3 draws into the <code>&lt;svg&gt;</code>. The data arrives already filtered by Unity Catalog. This site's <a href="https://edneimendes.com.br/graph-gallery/">chart gallery</a> has 27 D3 chart types ready to paste.</p>
+    <pre><code>import { useEffect, useRef } from 'react';
+import * as d3 from 'd3';
+import { useAnalyticsQuery } from '@databricks/appkit-ui/react';
+
+export function CasosPorDrs() {
+  const ref = useRef&lt;SVGSVGElement&gt;(null);
+  const { data } = useAnalyticsQuery('casos_por_drs', {});
+
+  useEffect(() =&gt; {
+    if (!data || !ref.current) return;
+    const svg = d3.select(ref.current); svg.selectAll('*').remove();
+    const x = d3.scaleLinear([0, d3.max(data, d =&gt; +d.casos)!], [90, 380]);
+    const y = d3.scaleBand(data.map(d =&gt; String(d.drs_id)), [10, 280]).padding(0.3);
+    svg.selectAll('rect').data(data).join('rect')
+      .attr('x', 90).attr('y', d =&gt; y(String(d.drs_id))!)
+      .attr('width', d =&gt; x(+d.casos) - 90).attr('height', y.bandwidth()).attr('fill', '#22d3ee');
+  }, [data]);
+
+  return &lt;svg ref={ref} viewBox="0 0 400 290" className="w-full" role="img" /&gt;;
+}</code></pre>
+    <p class="pt">Estados obrigatórios de um app de dados: carregando (<code>Skeleton</code>), vazio (inclusive "você não tem acesso a nenhuma linha", que é o resultado correto do RLS e não um erro), erro e dado desatualizado, sempre com a fonte e a data da última atualização.</p>
+    <p class="en">Required states for a data app: loading (<code>Skeleton</code>), empty (including "you have access to no rows", which is the correct RLS outcome and not an error), error, and stale data, always with the source and the last refresh date.</p>
+
+    <h3 class="step"><i>8</i><span class="pt">Audite e teste a política</span><span class="en">Audit and test the policy</span></h3>
+    <p class="pt">Governança sem prova é intenção. Teste com contas reais de cada grupo e deixe a auditoria dizer quem leu o quê:</p>
+    <p class="en">Governance without proof is intent. Test with real accounts from each group and let the audit log say who read what:</p>
+    <pre><code>SELECT event_time, user_identity.email, action_name, request_params.full_name_arg AS tabela
+FROM system.access.audit
+WHERE service_name = 'unityCatalog'
+  AND request_params.full_name_arg = 'gov.saude.casos_dengue_municipio'
+ORDER BY event_time DESC LIMIT 100;</code></pre>
+
+    <h2><span class="pt">Para quem vem do Power BI: do arrastar campos ao código</span><span class="en">For people coming from Power BI: from dragging fields to code</span></h2>
+    <p class="pt">Quem é fera em Power BI e DAX já sabe o essencial: escolher uma <b>dimensão</b> para o eixo, uma <b>medida</b> para os valores e, às vezes, um campo para a legenda. O app com D3 funciona do mesmo jeito. A diferença é que o "poço de campos" vira uma consulta, e o "visual" vira poucas linhas de código que você controla.</p>
+    <p class="en">If you are a Power BI and DAX pro you already know the essentials: pick a <b>dimension</b> for the axis, a <b>measure</b> for the values and sometimes a field for the legend. An app with D3 works the same way. The difference is that the "field well" becomes a query, and the "visual" becomes a few lines of code you control.</p>
+    <table class="map"><thead><tr><th>Power BI</th><th><span class="pt">Databricks + D3</span><span class="en">Databricks + D3</span></th></tr></thead><tbody>
+      <tr><td><span class="pt">Modelo semântico</span><span class="en">Semantic model</span></td><td><span class="pt"><b>Metric view</b> (<code>WITH METRICS</code>): dimensões e medidas definidas uma vez, no Unity Catalog</span><span class="en"><b>Metric view</b> (<code>WITH METRICS</code>): dimensions and measures defined once, in Unity Catalog</span></td></tr>
+      <tr><td><span class="pt">Medida em DAX</span><span class="en">DAX measure</span></td><td><span class="pt">Medida da metric view, consultada com <code>MEASURE()</code></span><span class="en">Metric-view measure, queried with <code>MEASURE()</code></span></td></tr>
+      <tr><td><span class="pt">Campo no Eixo</span><span class="en">Field on Axis</span></td><td><span class="pt">Dimensão no <code>SELECT ... GROUP BY ALL</code>, e <code>d3.scaleBand</code> no código</span><span class="en">Dimension in <code>SELECT ... GROUP BY ALL</code>, and <code>d3.scaleBand</code> in code</span></td></tr>
+      <tr><td><span class="pt">Campo em Valores</span><span class="en">Field in Values</span></td><td><span class="pt"><code>MEASURE()</code> no <code>SELECT</code>, e <code>d3.scaleLinear</code> no código</span><span class="en"><code>MEASURE()</code> in the <code>SELECT</code>, and <code>d3.scaleLinear</code> in code</span></td></tr>
+      <tr><td><span class="pt">Legenda</span><span class="en">Legend</span></td><td><span class="pt">Um campo a mais no <code>SELECT</code>, <code>d3.group</code> e uma escala de cor</span><span class="en">One more field in the <code>SELECT</code>, <code>d3.group</code> and a colour scale</span></td></tr>
+      <tr><td><span class="pt">Segmentação e filtros</span><span class="en">Slicers and filters</span></td><td><span class="pt">Parâmetros da consulta (<code>WHERE</code>) vindos de controles do React</span><span class="en">Query parameters (<code>WHERE</code>) driven by React controls</span></td></tr>
+      <tr><td><span class="pt">Atualização agendada</span><span class="en">Scheduled refresh</span></td><td><span class="pt"><b>Materialized view</b>: o resumo pesado fica pronto e é atualizado em agendamento</span><span class="en"><b>Materialized view</b>: the heavy summary is ready and refreshed on a schedule</span></td></tr>
+      <tr><td><span class="pt">RLS por função DAX</span><span class="en">DAX RLS role</span></td><td><span class="pt">Filtro de linha no Unity Catalog (passo 3), vale para qualquer consumidor</span><span class="en">Row filter in Unity Catalog (step 3), holds for every consumer</span></td></tr>
+    </tbody></table>
+
+    <p class="pt">A mesma medida, escrita nos dois mundos. Em DAX, no modelo do Power BI; em YAML, na metric view (sintaxe da versão 1.1, exige Databricks Runtime 17.2 ou superior):</p>
+    <p class="en">The same measure, written in both worlds. In DAX, in the Power BI model; in YAML, in the metric view (version 1.1 syntax, needs Databricks Runtime 17.2 or later):</p>
+    <pre><code>-- DAX
+Casos      = SUM ( fato_dengue[casos] )
+Incidência = DIVIDE ( SUM ( fato_dengue[casos] ), SUM ( fato_dengue[populacao] ) ) * 100000
+
+-- Databricks: metric view
+CREATE OR REPLACE VIEW gov.saude.mv_dengue
+WITH METRICS LANGUAGE YAML AS $$
+  version: 1.1
+  source: gov.saude.casos_dengue_municipio
+  dimensions:
+    - name: DRS
+      expr: drs_nome
+    - name: Porte
+      expr: CASE WHEN populacao &lt; 20000 THEN '&lt;20k' WHEN populacao &lt; 100000 THEN '20–100k'
+                 WHEN populacao &lt; 500000 THEN '100–500k' ELSE '500k+' END
+  measures:
+    - name: Casos
+      expr: SUM(casos)
+    - name: Incidência
+      expr: SUM(casos) / SUM(populacao) * 100000
+    - name: População
+      expr: SUM(populacao)
+$$;
+
+-- Databricks: materialized view para o que é pesado e tem grão fixo
+CREATE MATERIALIZED VIEW gov.saude.mv_casos_semana AS
+SELECT semana, agravo, SUM(casos) AS casos, MAX(populacao_total) AS populacao
+FROM gov.saude.casos_semana_municipio GROUP BY semana, agravo;</code></pre>
+    <p class="pt">Use a <b>metric view</b> quando quiser fatiar por várias dimensões com a mesma definição de medida (como no Power BI). Use a <b>materialized view</b> quando o grão for fixo e a consulta pesada, para o app ler um resumo pronto. As duas respeitam os filtros e as máscaras do Unity Catalog.</p>
+    <p class="en">Use the <b>metric view</b> when you want to slice by many dimensions with one measure definition (as in Power BI). Use the <b>materialized view</b> when the grain is fixed and the query heavy, so the app reads a ready summary. Both respect Unity Catalog's filters and masks.</p>
+
+    <div class="widget">
+      <h3><span class="pt">Widget 3: escolha os campos e veja a consulta, o código e o gráfico</span><span class="en">Widget 3: pick the fields and see the query, the code and the chart</span></h3>
+      <p class="hint pt">Troque a dimensão, a medida ou a legenda, como faria nos poços de campo. O gráfico é desenhado rodando o código D3 mostrado abaixo dele, sobre os dados reais de dengue de São Paulo. O objeto da primeira linha do resultado mostra como o dado chega ao código: o nome de cada campo da consulta é o nome da propriedade usada no <code>d =&gt; d.campo</code>.</p>
+      <p class="hint en">Change the dimension, the measure or the legend, as you would in the field wells. The chart is drawn by running the D3 code shown under it, over real São Paulo dengue data. The first result row shows how data reaches the code: each query field name is the property name used in <code>d =&gt; d.field</code>.</p>
+      <div id="fields"><span class="wload">…</span></div>
+    </div>
+
+    <h2><span class="pt">Quanto custa: Power BI Premium com 30 desenvolvedores contra Databricks</span><span class="en">What it costs: Power BI Premium with 30 developers against Databricks</span></h2>
+    <p class="pt">O cenário que você pediu: um workspace em capacidade Premium e 30 licenças para quem desenvolve. Na prática, são dois itens: a <b>capacidade</b> (hoje comprada como Fabric F64, o equivalente do antigo P1) e uma licença <b>Pro</b> por desenvolvedor. A vantagem dessa capacidade é que os <b>leitores não precisam de licença</b>, então o custo fica quase plano com o número de leitores. Do lado do Databricks não existe licença por pessoa: paga-se pelo consumo (o app ligado e o SQL warehouse serverless).</p>
+    <p class="en">The scenario you asked for: a workspace on Premium capacity and 30 licences for the people who build. In practice that is two items: the <b>capacity</b> (now bought as Fabric F64, the equivalent of the old P1) and one <b>Pro</b> licence per developer. The upside of that capacity is that <b>viewers need no licence</b>, so cost is nearly flat in the number of viewers. On the Databricks side there is no per-person licence: you pay for consumption (the running app and the serverless SQL warehouse).</p>
+
+    <div class="widget">
+      <h3><span class="pt">Widget 2: calculadora de custo mensal</span><span class="en">Widget 2: monthly cost calculator</span></h3>
+      <p class="hint pt">Todos os campos são editáveis. Os valores de partida são preços de tabela em dólar divulgados por guias de 2026 e premissas minhas; troque pelos do seu contrato.</p>
+      <p class="hint en">Every field is editable. Starting values are US list prices reported by 2026 guides plus my own assumptions; replace them with your contract's.</p>
+      <div id="cost"><span class="wload">…</span></div>
+    </div>
+
+    <div class="note">
+      <p class="pt"><b>Como ler a conta, sem enganar.</b></p>
+      <ul class="pt">
+        <li><b>Preços de partida do Power BI:</b> Pro <span class="usd" data-v="14"></span> e Premium por usuário <span class="usd" data-v="24"></span> por usuário/mês; capacidade F64 cerca de <span class="usd" data-v="5003"></span>/mês reservada por um ano e cerca de <span class="usd" data-v="8410"></span>/mês sob demanda. São preços de tabela nos EUA citados por guias de mercado; <b>não consegui confirmá-los na página oficial da Microsoft</b>, que não renderiza preço para leitura automática. Confira no site oficial e no seu contrato (o governo costuma ter condições próprias).</li>
+        <li><b>Preços de partida do app no Databricks:</b> <span class="usd" data-v="0.7"></span> por DBU de SQL serverless, 4 DBU/hora para um warehouse 2X-Small ligado 10 horas por dia útil, e o app ligado 24 horas por dia a 0,5 DBU/hora (cerca de <span class="usd" data-v="872"></span>/mês no total). São premissas de ordem de grandeza (o preço varia por nuvem, região e plano) e <b>não consegui confirmá-las na página oficial da Databricks</b>, que também não renderiza preço para leitura automática. Use a calculadora de preços da Databricks para o número final.</li>
+        <li><b>Não está na conta:</b> armazenamento e rede da nuvem, o time que constrói os pipelines, e a diferença de produto. O Power BI traz modelo semântico, DAX e a experiência de autoatendimento; o app no Databricks traz código sob medida e governança no dado, mas exige quem programe e mantenha.</li>
+        <li><b>Escala:</b> o custo do Databricks na curva é plano porque estou assumindo um warehouse que dá conta. Com muitos leitores simultâneos o warehouse escala (mais clusters, mais DBU) e a linha sobe; o cache de consultas ajuda muito em dashboards.</li>
+        <li><b>Conversão:</b> para quem lê em português, o dólar está fixo em R$ 5,80, sem imposto nem IOF. O widget mostra os valores em reais e em dólares.</li>
+      </ul>
+      <p class="en"><b>How to read the numbers without being misled.</b></p>
+      <ul class="en">
+        <li><b>Power BI starting prices:</b> Pro <span class="usd" data-v="14"></span> and Premium Per User <span class="usd" data-v="24"></span> per user/month; F64 capacity about <span class="usd" data-v="5003"></span>/month on a one-year reservation and about <span class="usd" data-v="8410"></span>/month pay-as-you-go. These are US list prices quoted by market guides; <b>I could not confirm them on Microsoft's official page</b>, which does not render prices for automated reading. Check the official site and your contract (public bodies often have their own terms).</li>
+        <li><b>Databricks app starting prices:</b> <span class="usd" data-v="0.7"></span> per serverless SQL DBU, 4 DBU/hour for a 2X-Small warehouse running 10 hours per working day, and the app running 24 hours a day at 0.5 DBU/hour (about <span class="usd" data-v="872"></span>/month in total). These are order-of-magnitude assumptions (price varies by cloud, region and plan) and <b>I could not confirm them on the official Databricks page</b>, which also does not render prices for automated reading. Use the Databricks pricing calculator for the final figure.</li>
+        <li><b>Not in the sum:</b> cloud storage and networking, the team that builds the pipelines, and the product difference. Power BI brings the semantic model, DAX and the self-service experience; an app on Databricks brings tailor-made code and governance on the data, but needs people to code and maintain it.</li>
+        <li><b>Scale:</b> the Databricks curve is flat because I assume one warehouse that copes. With many concurrent viewers the warehouse scales (more clusters, more DBU) and the line rises; query caching helps a lot on dashboards.</li>
+        <li><b>Conversion:</b> prices are in US dollars. Spanish readers see euros at a fixed R$ 7.00 per €1 (with US$1 = R$ 5.80, so US$1 ≈ €0.83); Portuguese readers see reais at a fixed US$1 = R$ 5.80. No tax.</li>
+      </ul>
+    </div>
+
+    <h2><span class="pt">Conclusão</span><span class="en">Conclusion</span></h2>
+    <p class="pt">Hoje, com as premissas deste post, usar um app com D3 mostrando as mesmas informações, e com segurança, no Databricks custa menos do que usar o Power BI com capacidade Premium e 30 licenças de desenvolvedor. E a segurança não fica atrás: linha, coluna e objeto são aplicadas no Unity Catalog, antes do dado chegar ao gráfico.</p>
+    <p class="pt">A ideia deste texto é ensinar vocês, que já são feras em Power BI, DAX e na lógica de arrastar campos para montar o visual, a dar o próximo passo: o app em JavaScript com D3, ligado a <b>metric views</b> e <b>materialized views</b>. Você já pensa em dimensão, medida e legenda. O que muda é onde a medida mora (na metric view, e não em cada relatório) e quem desenha (poucas linhas de código, no lugar de um visual pronto). Comece por um gráfico, rode o Widget 3 com os seus próprios campos e compare com o seu relatório atual.</p>
+    <p class="pt">Ressalva honesta: a conta de custo usa premissas e não inclui o tempo de quem constrói e mantém o app. O Power BI continua sendo excelente para autoatendimento; o caminho aqui vale quando você quer governança no dado, um visual sob medida e custo por consumo.</p>
+    <p class="en">Today, under this post's assumptions, an app with D3 showing the same information, securely, on Databricks costs less than Power BI with Premium capacity and 30 developer licences. And security is not left behind: row, column and object rules are enforced in Unity Catalog, before the data reaches the chart.</p>
+    <p class="en">The point of this text is to teach those of you who are already pros at Power BI, DAX and the drag-fields-to-build-a-visual way of working to take the next step: a JavaScript app with D3, wired to <b>metric views</b> and <b>materialized views</b>. You already think in dimension, measure and legend. What changes is where the measure lives (in the metric view, not in each report) and who draws (a few lines of code instead of a ready-made visual). Start with one chart, run Widget 3 with your own fields and compare with your current report.</p>
+    <p class="en">An honest caveat: the cost sum rests on assumptions and does not include the time of the people who build and maintain the app. Power BI remains excellent for self-service; the path here pays off when you want governance on the data, a tailor-made visual and consumption-based cost.</p>
+
+    <h2><span class="pt">Resumo</span><span class="en">Summary</span></h2>
+    <ul class="check pt">
+      <li>Segurança de objeto (OLS): <code>GRANT</code> em grupos, só na camada gold.</li>
+      <li>Segurança de linha (RLS): função de filtro + tabela de acesso, aplicada pelo Unity Catalog.</li>
+      <li>Segurança de coluna (CLS): máscara, como a supressão de células pequenas.</li>
+      <li>O app consulta em nome do usuário, ou o filtro não vale para ninguém.</li>
+      <li>D3 desenha o que sobrou; auditoria e teste com contas reais provam a política.</li>
+      <li>No custo, Premium é quase plano por leitor; Databricks é por consumo. Refaça a conta com os seus preços.</li>
+    </ul>
+    <ul class="check en">
+      <li>Object security (OLS): <code>GRANT</code> to groups, on the gold layer only.</li>
+      <li>Row security (RLS): filter function + access table, enforced by Unity Catalog.</li>
+      <li>Column security (CLS): a mask, such as small-cell suppression.</li>
+      <li>The app queries on behalf of the user, or the filter holds for no one.</li>
+      <li>D3 draws what is left; audit and tests with real accounts prove the policy.</li>
+      <li>On cost, Premium is nearly flat per viewer; Databricks is consumption-based. Redo the sum with your prices.</li>
+    </ul>
+
+    <p class="pt">Veja também: <a href="https://edneimendes.com.br/graph-gallery/">Qual gráfico usar? Um guia para apps do Databricks</a>.</p>
+    <p class="en">See also: <a href="https://edneimendes.com.br/graph-gallery/">Which chart to use? A guide for Databricks apps</a>.</p>
+  </main>
+  <footer>© Ednei Mendes · <a href="https://github.com/edneismendes/portfolio">GitHub</a></footer>
+  <script type="module" src="./dashboard.js"></script>
+</body>
+</html>
